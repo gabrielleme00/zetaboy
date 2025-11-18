@@ -3,7 +3,6 @@ mod instructions;
 pub mod memory_bus;
 mod registers;
 
-use crate::PRINT_STATE;
 use crate::emulator::cart::Cart;
 use instructions::*;
 use memory_bus::*;
@@ -123,28 +122,29 @@ impl CPU {
     }
 
     /// Ticks the timers for 4 T-cycles (1 M-cycle)
+    #[inline(always)]
     fn tick4(&mut self) {
-        for _ in 0..4 {
-            self.bus.tick();
-        }
+        // Unroll loop - bus.tick() is called ~500k times per second during slowdown
+        self.bus.tick();
+        self.bus.tick();
+        self.bus.tick();
+        self.bus.tick();
         self.total_cycles += 4;
     }
 
     pub fn print_state(&self) {
-        if !PRINT_STATE {
-            return;
-        }
-        println!(
-            "{} PCMEM:{:02X},{:02X},{:02X},{:02X}",
-            self.reg,
-            self.bus.read_byte(self.reg.pc),
-            self.bus.read_byte(self.reg.pc.wrapping_add(1)),
-            self.bus.read_byte(self.reg.pc.wrapping_add(2)),
-            self.bus.read_byte(self.reg.pc.wrapping_add(3))
-        );
+        // println!(
+        //     "{} PCMEM:{:02X},{:02X},{:02X},{:02X}",
+        //     self.reg,
+        //     self.bus.read_byte(self.reg.pc),
+        //     self.bus.read_byte(self.reg.pc.wrapping_add(1)),
+        //     self.bus.read_byte(self.reg.pc.wrapping_add(2)),
+        //     self.bus.read_byte(self.reg.pc.wrapping_add(3))
+        // );
     }
 
     /// Returns the currently pending interrupts (IF & IE).
+    #[inline]
     fn get_pending_interrupts(&self) -> u8 {
         self.bus.read_byte(0xFF0F) & self.bus.read_byte(0xFFFF)
     }
@@ -206,28 +206,33 @@ impl CPU {
 
     // Helper functions
 
+    #[inline]
     fn read_byte(&mut self, address: u16) -> u8 {
         self.tick4();
         self.bus.read_byte(address)
     }
 
+    #[inline]
     fn write_byte(&mut self, address: u16, value: u8) {
         self.tick4();
         self.bus.write_byte(address, value);
     }
 
+    #[inline]
     fn read_word(&mut self, address: u16) -> u16 {
         let a = self.read_byte(address) as u16;
         let b = self.read_byte(address + 1) as u16;
         (b << 8) | a
     }
 
+    #[inline]
     fn write_word(&mut self, address: u16, value: u16) {
         self.write_byte(address, (value & 0xFF) as u8);
         self.write_byte(address + 1, (value >> 8) as u8);
     }
 
     /// Returns the byte pointed by PC and increments PC.
+    #[inline]
     fn read_byte_at_pc(&mut self) -> u8 {
         let result = self.read_byte(self.reg.pc);
         self.reg.pc = self.reg.pc.wrapping_add(1);
@@ -235,6 +240,7 @@ impl CPU {
     }
 
     /// Returns the next 2 bytes.
+    #[inline]
     fn read_word_at_pc(&mut self) -> u16 {
         let result = self.read_word(self.reg.pc);
         self.reg.pc = self.reg.pc.wrapping_add(2);
@@ -242,6 +248,7 @@ impl CPU {
     }
 
     /// Returns the byte pointed by the `HL` register
+    #[inline]
     fn read_byte_at_hl(&mut self) -> u8 {
         self.read_byte(self.reg.get_hl())
     }
@@ -268,6 +275,7 @@ impl CPU {
     // TODO: create a separate module for the ALU
 
     /// Adds `value` as C flag value to the A register (accumulator).
+    #[inline]
     fn alu_adc(&mut self, value: u8) {
         let a = self.reg.a;
         let c = self.reg.f.c as u8;
@@ -282,6 +290,7 @@ impl CPU {
     }
 
     /// Adds unsigned 8-bit `value` to the A register (accumulator).
+    #[inline]
     fn alu_add(&mut self, value: u8) {
         let (new_value, overflow) = self.reg.a.overflowing_add(value);
 
@@ -325,6 +334,7 @@ impl CPU {
 
     /// Compares register A and the given `value` by calculating: A - `value`.
     /// Updates flags as if subtraction occurred, but does not modify A.
+    #[inline]
     fn alu_cp(&mut self, value: u8) {
         let a = self.reg.a;
         let result = a.wrapping_sub(value);
@@ -380,6 +390,7 @@ impl CPU {
     }
 
     /// Decrements 1 from the `value` and returns it. Updates flags Z, N and H.
+    #[inline]
     fn alu_dec(&mut self, value: u8) -> u8 {
         let new_value = value.wrapping_sub(1);
         self.reg.f.z = new_value == 0;
@@ -389,6 +400,7 @@ impl CPU {
     }
 
     /// Decrements 1 from the `value` and returns it. Does not update any flags.
+    #[inline]
     fn alu_dec_16(&mut self, value: u16) -> u16 {
         let result = value.wrapping_sub(1);
         self.tick4();
@@ -396,6 +408,7 @@ impl CPU {
     }
 
     /// Increments 1 to the `value` and returns it. Updates flags Z, N and H.
+    #[inline]
     fn alu_inc(&mut self, value: u8) -> u8 {
         let new_value = value.wrapping_add(1);
         self.reg.f.z = new_value == 0;
@@ -405,6 +418,7 @@ impl CPU {
     }
 
     /// Increments 1 to the `value` and returns it. Does not update any flags.
+    #[inline]
     fn alu_inc_16(&mut self, value: u16) -> u16 {
         let result = value.wrapping_add(1);
         self.tick4();
@@ -486,6 +500,7 @@ impl CPU {
     }
 
     /// Subtracts `value` and C flag value from the A register (accumulator).
+    #[inline]
     fn alu_sbc(&mut self, value: u8) {
         let a = self.reg.a;
         let c = self.reg.f.c as u8;
@@ -498,6 +513,7 @@ impl CPU {
     }
 
     /// Subtracts `value` from the A register (accumulator).
+    #[inline]
     fn alu_sub(&mut self, value: u8) {
         let old_a = self.reg.a;
         let new_a = self.reg.a.wrapping_sub(value);
@@ -509,6 +525,7 @@ impl CPU {
     }
 
     /// Performs a bitwise OR operation with the A register (accumulator).
+    #[inline]
     fn alu_or(&mut self, value: u8) {
         let new_value = self.reg.a | value;
         self.reg.f.z = new_value == 0;
@@ -519,6 +536,7 @@ impl CPU {
     }
 
     /// Performs a bitwise AND operation with the A register (accumulator).
+    #[inline]
     fn alu_and(&mut self, value: u8) {
         let new_value = self.reg.a & value;
         self.reg.f.z = new_value == 0;
@@ -551,6 +569,7 @@ impl CPU {
     }
 
     /// XORs `value` to the A register (accumulator).
+    #[inline]
     fn alu_xor(&mut self, value: u8) {
         let new_value = self.reg.a ^ value;
         self.reg.f.z = new_value == 0;

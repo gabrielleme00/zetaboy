@@ -9,8 +9,8 @@ use sprite::{OAMSprite, RenderSprite, SPRITE_WIDTH};
 pub const WIDTH: usize = 160;
 pub const HEIGHT: usize = 144;
 
-const VRAM_SIZE: usize = 0x9FFF - 0x8000 + 1;
-const OAM_SIZE: usize = 160;
+const VRAM_SIZE: usize = 0x9FFF - 0x8000 + 1; // 8 KB VRAM
+const OAM_SIZE: usize = 160; // 40 sprites * 4 bytes each
 const VRAM_BANKS: usize = 2; // CGB has 2 VRAM banks
 const BG_PALETTE_SIZE: usize = 64; // 8 palettes * 4 colors * 2 bytes
 const OBJ_PALETTE_SIZE: usize = 64; // 8 palettes * 4 colors * 2 bytes
@@ -39,9 +39,10 @@ pub enum PPUMode {
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct PPU {
+    // General fields
     #[serde(skip)]
     pub buffer: Vec<u32>,
-    vram: Vec<Vec<u8>>, // 2 banks of VRAM for CGB
+    vram: Vec<Vec<u8>>,
     #[serde(with = "serde_arrays")]
     oam: [u8; OAM_SIZE],
     pub mode: PPUMode,
@@ -49,6 +50,8 @@ pub struct PPU {
     window_line: u8,
     #[serde(skip)]
     bg_color_indices: Vec<u8>,
+    #[serde(skip)]
+    sprite_buffer: Vec<RenderSprite>,
     // CGB-specific fields
     pub cgb_mode: bool,
     vram_bank: usize,
@@ -75,6 +78,7 @@ pub struct PPU {
 impl PPU {
     pub fn new() -> Self {
         Self {
+            // General fields
             buffer: vec![0; WIDTH * HEIGHT],
             vram: vec![vec![0; VRAM_SIZE]; VRAM_BANKS],
             oam: [0; OAM_SIZE],
@@ -82,6 +86,8 @@ impl PPU {
             dot_counter: 0,
             window_line: 0,
             bg_color_indices: vec![0; WIDTH * HEIGHT],
+            sprite_buffer: Vec::with_capacity(MAX_SPRITES_PER_SCANLINE),
+            // CGB-specific fields
             cgb_mode: false,
             vram_bank: 0,
             bg_palette_data: vec![0; BG_PALETTE_SIZE],
@@ -90,7 +96,7 @@ impl PPU {
             obj_palette_data: vec![0; OBJ_PALETTE_SIZE],
             obj_palette_index: 0,
             obj_palette_auto_increment: false,
-            // Initialize PPU registers with boot values
+            // PPU registers
             lcdc: 0x91,
             stat: 0,
             scy: 0,
@@ -121,6 +127,9 @@ impl PPU {
         }
         if self.bg_color_indices.is_empty() {
             self.bg_color_indices = vec![0; WIDTH * HEIGHT];
+        }
+        if self.sprite_buffer.capacity() == 0 {
+            self.sprite_buffer = Vec::with_capacity(MAX_SPRITES_PER_SCANLINE);
         }
     }
     
@@ -338,7 +347,6 @@ impl PPU {
         let previous_mode = self.mode;
         let previous_line = self.ly;
 
-        // --- Core PPU Clock & State Machine Logic ---
         self.dot_counter += 1;
 
         // Handle end-of-line
@@ -353,7 +361,6 @@ impl PPU {
             self.ly = ly;
         }
 
-        // --- Window internal line counter logic ---
         // Reset window_line at start of frame (LY==0)
         if ly == 0 {
             self.window_line = 0;
@@ -371,8 +378,6 @@ impl PPU {
                 }
             }
         }
-
-        // --- Mode Determination and Interrupt Request ---
 
         // Determine the new mode based on the current line and dot counter
         let new_mode = if ly >= 144 {
@@ -398,8 +403,6 @@ impl PPU {
 
         // Update the PPU's internal mode state
         self.mode = new_mode;
-
-        // --- STAT Interrupt and Register Updates ---
 
         // Update STAT register with the new mode and LYC=LY flag
         let ly_eq_lyc_flag = if ly == self.lyc { BIT_2 } else { 0 };
@@ -435,15 +438,23 @@ impl PPU {
     fn render_scanline(&mut self) {
         let lcdc_data = LcdcData::from(self.lcdc);
 
-        // IF LCD is off, don't render
         if !lcdc_data.lcd_enable {
             return;
         }
 
-        // IF BG is disabled, fill with 0th color
+        let ly = self.ly as usize;
+        let base_index = ly * WIDTH;
+
         if !lcdc_data.bg_enable {
+            let bg_color = self.get_dmg_color(self.bgp, 0);
             for x in 0..WIDTH {
-                self.buffer[self.ly as usize * WIDTH + x] = self.get_dmg_color(self.bgp, 0);
+                let idx = base_index + x;
+                self.buffer[idx] = bg_color;
+                self.bg_color_indices[idx] = 0;
+            }
+            
+            if lcdc_data.obj_enable {
+                self.render_sprites();
             }
             return;
         }
@@ -463,21 +474,27 @@ impl PPU {
         let window_enabled = lcdc_data.window_enable;
         let window_visible = self.ly >= self.wy && self.wx <= 166 && self.wy <= 143;
         let mut window_x_counter = 0; // counts window pixels per line
+        
+        let scy = self.scy;
+        let scx = self.scx;
+        let wx_offset = self.wx.saturating_sub(7);
+        let window_line = self.window_line as usize;
+        let bg_y = self.ly.wrapping_add(scy) as usize;
+        let is_cgb = self.cgb_mode;
+        let bgp = self.bgp;
 
         // For each pixel in the line
         for x in 0..WIDTH {
-            let use_window = window_enabled && window_visible && (x as u8) >= self.wx.saturating_sub(7);
+            let use_window = window_enabled && window_visible && (x as u8) >= wx_offset;
             let (tile_map_addr, x_coord, y_coord) = if use_window {
                 // Window coordinates
                 let x_coord = window_x_counter;
-                let y_coord = self.window_line as usize;
                 window_x_counter += 1;
-                (win_tile_map_addr, x_coord, y_coord)
+                (win_tile_map_addr, x_coord, window_line)
             } else {
                 // Background coordinates
-                let x_coord = x.wrapping_add(self.scx as usize);
-                let y_coord = self.ly.wrapping_add(self.scy) as usize;
-                (bg_tile_map_addr, x_coord, y_coord)
+                let x_coord = x.wrapping_add(scx as usize);
+                (bg_tile_map_addr, x_coord, bg_y)
             };
             let tile_map_x = (x_coord / 8) % 32;
             let tile_map_y = (y_coord / 8) % 32;
@@ -489,14 +506,9 @@ impl PPU {
             let tile_id = self.vram[0][vram_index(tile_id_addr)];
             
             // CGB: Read tile attributes from VRAM bank 1
-            let (palette_num, vram_bank, x_flip, y_flip, _bg_priority) = if self.cgb_mode {
+            let (palette_num, vram_bank, x_flip, y_flip, _bg_priority) = if is_cgb {
                 let attr = self.vram[1][vram_index(tile_id_addr)];
-                let palette_num = attr & 0x07;
-                let vram_bank = ((attr & 0x08) >> 3) as usize;
-                let x_flip = (attr & 0x20) != 0;
-                let y_flip = (attr & 0x40) != 0;
-                let bg_priority = (attr & 0x80) != 0;
-                (palette_num, vram_bank, x_flip, y_flip, bg_priority)
+                (attr & 0x07, ((attr >> 3) & 1) as usize, (attr & 0x20) != 0, (attr & 0x40) != 0, (attr & 0x80) != 0)
             } else {
                 (0, 0, false, false, false)
             };
@@ -509,34 +521,31 @@ impl PPU {
             let tile_data_addr = tile_addr + (flipped_tile_y as u16) * 2;
             
             // Read tile data from the correct VRAM bank
-            let (byte1, byte2) = if self.cgb_mode {
+            let (byte1, byte2) = if is_cgb {
                 let index = vram_index(tile_data_addr);
                 (self.vram[vram_bank][index], self.vram[vram_bank][index + 1])
             } else {
                 self.read_vram_pair(tile_data_addr)
             };
             
-            // Apply X flip
-            let flipped_tile_x = if x_flip { 7 - tile_x } else { tile_x };
+            // Apply X flip - branchless
+            let flipped_tile_x = tile_x ^ (if x_flip { 7 } else { 0 });
             
-            let bit1 = (byte1 >> (7 - flipped_tile_x)) & BIT_0;
-            let bit2 = (byte2 >> (7 - flipped_tile_x)) & BIT_0;
-            let color_index = (bit2 << 1) | bit1;
+            let shift = 7 - flipped_tile_x;
+            let color_index = (((byte2 >> shift) & 1) << 1) | ((byte1 >> shift) & 1);
 
             // Get the final color
-            let out_color = if self.cgb_mode {
+            let out_color = if is_cgb {
                 self.get_cgb_color(palette_num, color_index, false)
             } else {
-                self.get_dmg_color(self.bgp, color_index)
+                self.get_dmg_color(bgp, color_index)
             };
 
-            let buffer_index = self.ly as usize * WIDTH + x;
-
+            let buffer_index = base_index + x;
             self.buffer[buffer_index] = out_color;
             self.bg_color_indices[buffer_index] = color_index;
         }
 
-        // --- Render Sprites (OBJ) ---
         if lcdc_data.obj_enable {
             self.render_sprites();
         }
@@ -547,8 +556,8 @@ impl PPU {
     /// `ly` - The current scanline (0-143)
     ///
     /// `sprite_height` - The height of the sprite (8 or 16)
-    fn get_visible_sprites(&self, ly: u8, sprite_height: u8) -> Vec<RenderSprite> {
-        let mut visible_sprites = Vec::new();
+    fn get_visible_sprites(&mut self, ly: u8, sprite_height: u8) {
+        self.sprite_buffer.clear();
 
         // Check all 40 sprites in OAM
         for i in 0..40 {
@@ -556,23 +565,21 @@ impl PPU {
             let render_sprite = RenderSprite::from(oam_sprite);
 
             if render_sprite.is_visible_on_line(ly, sprite_height) {
-                visible_sprites.push(render_sprite);
-                if visible_sprites.len() >= MAX_SPRITES_PER_SCANLINE {
+                self.sprite_buffer.push(render_sprite);
+                if self.sprite_buffer.len() >= MAX_SPRITES_PER_SCANLINE {
                     break;
                 }
             }
         }
 
         // Sort by X position (lower X first), then by OAM index (lower index first)
-        visible_sprites.sort_by(|a, b| {
+        self.sprite_buffer.sort_unstable_by(|a, b| {
             if a.screen_x != b.screen_x {
                 a.screen_x.cmp(&b.screen_x) // Lower X has higher priority
             } else {
                 a.oam_index.cmp(&b.oam_index) // Lower OAM index has higher priority
             }
         });
-
-        visible_sprites
     }
 
     /// Renders sprites for the current scanline.
@@ -580,11 +587,18 @@ impl PPU {
         let lcdc_data = LcdcData::from(self.lcdc);
 
         let sprite_height: u8 = get_sprite_height(lcdc_data.obj_size);
-        let visible_sprites = self.get_visible_sprites(self.ly, sprite_height);
+        self.get_visible_sprites(self.ly, sprite_height);
+        
+        let ly = self.ly;
+        let base_index = ly as usize * WIDTH;
+        let obp0 = self.obp0;
+        let obp1 = self.obp1;
+        let is_cgb = self.cgb_mode;
 
         // Render sprites in reverse order so lower OAM index sprites draw on top
-        for sprite in visible_sprites.iter().rev() {
-            let line_in_sprite = sprite.get_line_in_sprite(self.ly, sprite_height);
+        for sprite_idx in (0..self.sprite_buffer.len()).rev() {
+            let sprite = &self.sprite_buffer[sprite_idx];
+            let line_in_sprite = sprite.get_line_in_sprite(ly, sprite_height);
 
             // For 8x16 sprites, lower bit of tile ignored (hardware behavior)
             let (tile_num, line_offset) = if sprite_height == 16 {
@@ -601,7 +615,7 @@ impl PPU {
             };
 
             // CGB: Use sprite's VRAM bank
-            let sprite_vram_bank = if self.cgb_mode {
+            let sprite_vram_bank = if is_cgb {
                 sprite.cgb_vram_bank as usize
             } else {
                 0
@@ -610,41 +624,48 @@ impl PPU {
             let tile_addr = get_sprite_tile_address(tile_num) + (line_offset as u16) * 2;
             
             // Read from correct VRAM bank
-            let (byte1, byte2) = if self.cgb_mode {
+            let (byte1, byte2) = if is_cgb {
                 let index = vram_index(tile_addr);
                 (self.vram[sprite_vram_bank][index], self.vram[sprite_vram_bank][index + 1])
             } else {
                 self.read_vram_pair(tile_addr)
             };
+            
+            let x_flip = sprite.x_flip;
+            let palette_num = sprite.cgb_palette;
+            let bg_priority = sprite.bg_priority;
+            let palette_index = sprite.palette_index;
 
             for px in 0..SPRITE_WIDTH {
-                let bit = if sprite.x_flip { px } else { 7 - px };
-                let bit1 = (byte1 >> bit) & BIT_0;
-                let bit2 = (byte2 >> bit) & BIT_0;
-                let color_index = (bit2 << 1) | bit1;
+                let pixel_x = sprite.screen_x + px as i16;
+                
+                // Early bounds check
+                if pixel_x < 0 || pixel_x >= WIDTH as i16 {
+                    continue;
+                }
+                
+                // Branchless bit extraction
+                let bit = px ^ (if x_flip { 7 } else { 0 });
+                let shift = 7 - bit;
+                let color_index = (((byte2 >> shift) & 1) << 1) | ((byte1 >> shift) & 1);
 
                 // Color index 0 is transparent for OBJ
                 if color_index == 0 {
                     continue;
                 }
 
-                let (pixel_x, pixel_y) = (sprite.screen_x + px as i16, self.ly as i16);
-                if is_pixel_out_of_bounds(pixel_x, pixel_y) {
-                    continue;
-                }
-
                 let pixel_x_usize = pixel_x as usize;
-                let buffer_index = self.ly as usize * WIDTH + pixel_x_usize;
+                let buffer_index = base_index + pixel_x_usize;
 
                 // Get sprite color
                 let out_color = if self.cgb_mode {
-                    self.get_cgb_color(sprite.cgb_palette, color_index, true)
+                    self.get_cgb_color(palette_num, color_index, true)
                 } else {
-                    let obp = if sprite.palette_index { self.obp1 } else { self.obp0 };
+                    let obp = if palette_index { obp1 } else { obp0 };
                     self.get_dmg_color(obp, color_index)
                 };
 
-                if sprite.bg_priority {
+                if bg_priority {
                     // Only draw over BG color 0
                     if self.bg_color_indices[buffer_index] == 0 {
                         self.buffer[buffer_index] = out_color;
@@ -657,14 +678,17 @@ impl PPU {
         }
     }
 
+    /// Get DMG color from palette data
+    #[inline(always)]
     fn get_dmg_color(&self, obp: u8, color_index: u8) -> u32 {
         let color = (obp >> (color_index * 2)) & 0b11;
         // let palette = [0xFFFFFFFF, 0xFFAAAAAA, 0xFF555555, 0xFF000000];
-        let palette = [0xFF9A9E3F, 0xFF496B22, 0xFF0E450B, 0xFF1B2A09];
-        palette[color as usize]
+        const PALETTE: [u32; 4] = [0xFF9A9E3F, 0xFF496B22, 0xFF0E450B, 0xFF1B2A09];
+        PALETTE[color as usize]
     }
 
     /// Get CGB color from palette data (RGB555 format)
+    #[inline(always)]
     fn get_cgb_color(&self, palette_num: u8, color_index: u8, is_obj: bool) -> u32 {
         let palette_data = if is_obj {
             &self.obj_palette_data
@@ -696,6 +720,7 @@ impl PPU {
 }
 
 /// Converts a VRAM address to an array index
+#[inline(always)]
 fn vram_index(addr: u16) -> usize {
     (addr - 0x8000) as usize
 }
@@ -703,6 +728,7 @@ fn vram_index(addr: u16) -> usize {
 /// Returns the height of a sprite based on the LCDC register.
 ///
 /// LCDC bit 2: 0 = 8x8 sprites, 1 = 8x16 sprites
+#[inline(always)]
 fn get_sprite_height(lcdc_obj_size: bool) -> u8 {
     if lcdc_obj_size {
         16
@@ -714,6 +740,7 @@ fn get_sprite_height(lcdc_obj_size: bool) -> u8 {
 /// Returns a tile's address in VRAM for a given ID and addressing mode.
 ///
 /// LCDC bit 4: BG & Window tile data area.
+#[inline(always)]
 fn get_tile_address(tile_id: u8, bg_window_tile_data: bool) -> u16 {
     if bg_window_tile_data {
         let base_addr: u16 = 0x8000;
@@ -729,11 +756,7 @@ fn get_tile_address(tile_id: u8, bg_window_tile_data: bool) -> u16 {
 }
 
 /// Returns the tile address in VRAM for a given sprite tile ID.
+#[inline(always)]
 fn get_sprite_tile_address(tile_num: u8) -> u16 {
     0x8000 + (tile_num as u16) * 16
-}
-
-/// Checks if a pixel is out of the screen bounds.
-fn is_pixel_out_of_bounds(x: i16, y: i16) -> bool {
-    x < 0 || x >= WIDTH as i16 || y < 0 || y >= HEIGHT as i16
 }

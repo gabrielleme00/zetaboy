@@ -5,7 +5,24 @@ use super::CPU;
 use ArithmeticSource16 as AS16;
 use ArithmeticSource8 as AS8;
 
-/// Executes a given `instruction`. Returns the next program counter value.
+/// Helper to read value from ArithmeticSource8
+#[inline(always)]
+fn read_as8(cpu: &mut CPU, source: AS8) -> u8 {
+    match source {
+        AS8::A => cpu.reg.a,
+        AS8::B => cpu.reg.b,
+        AS8::C => cpu.reg.c,
+        AS8::D => cpu.reg.d,
+        AS8::E => cpu.reg.e,
+        AS8::H => cpu.reg.h,
+        AS8::L => cpu.reg.l,
+        AS8::HLI => cpu.read_byte_at_hl(),
+        AS8::D8 => cpu.read_byte_at_pc(),
+    }
+}
+
+/// Executes a given `Instruction`.
+#[inline]
 pub fn execute(cpu: &mut CPU, instruction: Instruction) {
     use Instruction::*;
 
@@ -90,6 +107,7 @@ fn halt(cpu: &mut CPU) {
 }
 
 /// Calls a subroutine at the specified address if the given condition is met.
+#[inline]
 fn call(cpu: &mut CPU, test: Option<FlagCondition>) {
     let target_addr = cpu.read_word_at_pc();
     if cpu.test_jump_condition(test) {
@@ -99,50 +117,23 @@ fn call(cpu: &mut CPU, test: Option<FlagCondition>) {
 }
 
 /// Adds the given `value` to register A.
+#[inline]
 fn adc(cpu: &mut CPU, source: AS8) {
-    let value = match source {
-        AS8::A => cpu.reg.a,
-        AS8::B => cpu.reg.b,
-        AS8::C => cpu.reg.c,
-        AS8::D => cpu.reg.d,
-        AS8::E => cpu.reg.e,
-        AS8::H => cpu.reg.h,
-        AS8::L => cpu.reg.l,
-        AS8::HLI => cpu.read_byte_at_hl(),
-        AS8::D8 => cpu.read_byte_at_pc(),
-    };
+    let value = read_as8(cpu, source);
     cpu.alu_adc(value);
 }
 
 /// Adds the given `value` to register A.
+#[inline]
 fn add(cpu: &mut CPU, source: AS8) {
-    let value = match source {
-        AS8::A => cpu.reg.a,
-        AS8::B => cpu.reg.b,
-        AS8::C => cpu.reg.c,
-        AS8::D => cpu.reg.d,
-        AS8::E => cpu.reg.e,
-        AS8::H => cpu.reg.h,
-        AS8::L => cpu.reg.l,
-        AS8::HLI => cpu.read_byte_at_hl(),
-        AS8::D8 => cpu.read_byte_at_pc(),
-    };
+    let value = read_as8(cpu, source);
     cpu.alu_add(value);
 }
 
 /// Subtracts the given `value` from register A.
+#[inline]
 fn sbc(cpu: &mut CPU, source: AS8) {
-    let value = match source {
-        AS8::A => cpu.reg.a,
-        AS8::B => cpu.reg.b,
-        AS8::C => cpu.reg.c,
-        AS8::D => cpu.reg.d,
-        AS8::E => cpu.reg.e,
-        AS8::H => cpu.reg.h,
-        AS8::L => cpu.reg.l,
-        AS8::HLI => cpu.read_byte_at_hl(),
-        AS8::D8 => cpu.read_byte_at_pc(),
-    };
+    let value = read_as8(cpu, source);
     cpu.alu_sbc(value);
 }
 
@@ -161,22 +152,14 @@ fn ccf(cpu: &mut CPU) {
 }
 
 /// Subtracts the given `source` from register A.
+#[inline]
 fn sub(cpu: &mut CPU, source: AS8) {
-    let value = match source {
-        AS8::A => cpu.reg.a,
-        AS8::B => cpu.reg.b,
-        AS8::C => cpu.reg.c,
-        AS8::D => cpu.reg.d,
-        AS8::E => cpu.reg.e,
-        AS8::H => cpu.reg.h,
-        AS8::L => cpu.reg.l,
-        AS8::HLI => cpu.read_byte_at_hl(),
-        AS8::D8 => cpu.read_byte_at_pc(),
-    };
+    let value = read_as8(cpu, source);
     cpu.alu_sub(value);
 }
 
 /// Adds the given `source` to the HL register pair.
+#[inline]
 fn add_hl(cpu: &mut CPU, source: AS16) {
     match source {
         AS16::BC => cpu.alu_add_hl(cpu.reg.get_bc()),
@@ -186,27 +169,20 @@ fn add_hl(cpu: &mut CPU, source: AS16) {
     };
 }
 
+#[inline]
 fn add_sp(cpu: &mut CPU) {
     let value = cpu.read_byte_at_pc() as i8 as i16;
     cpu.alu_add_sp(value);
 }
 
 /// Compares register A and the given `value` by calculating: A - `value`.
+#[inline]
 fn cp(cpu: &mut CPU, source: AS8) {
-    let value = match source {
-        AS8::A => cpu.reg.a,
-        AS8::B => cpu.reg.b,
-        AS8::C => cpu.reg.c,
-        AS8::D => cpu.reg.d,
-        AS8::E => cpu.reg.e,
-        AS8::H => cpu.reg.h,
-        AS8::L => cpu.reg.l,
-        AS8::HLI => cpu.read_byte_at_hl(),
-        AS8::D8 => cpu.read_byte_at_pc(),
-    };
+    let value = read_as8(cpu, source);
     cpu.alu_cp(value);
 }
 
+#[inline]
 fn dec(cpu: &mut CPU, value: IncDecSource) {
     use IncDecSource as IDS;
     match value {
@@ -276,6 +252,7 @@ fn inc(cpu: &mut CPU, value: IncDecSource) {
 }
 
 /// Jumps to the address given by the next 2 bytes if the condition is met.
+#[inline]
 fn jp(cpu: &mut CPU, test: Option<FlagCondition>) {
     let target_addr = cpu.read_word_at_pc();
     if cpu.test_jump_condition(test) {
@@ -284,12 +261,14 @@ fn jp(cpu: &mut CPU, test: Option<FlagCondition>) {
 }
 
 /// Jumps to a relative address given by the next 2 bytes.
+#[inline]
 fn jr(cpu: &mut CPU) {
     let offset = cpu.read_byte_at_pc() as i8 as i16;
     cpu.alu_jr(offset);
 }
 
 /// Jumps to a relative address given by the next 2 bytes if a flag condition is met.
+#[inline]
 fn jr_if(cpu: &mut CPU, condition: FlagCondition) {
     let offset = cpu.read_byte_at_pc() as i8 as i16;
     if cpu.test_flag_condition(condition) {
@@ -428,46 +407,19 @@ fn ld(cpu: &mut CPU, load_type: LoadType) {
     };
 }
 
+#[inline]
 fn or(cpu: &mut CPU, value: AS8) {
-    match value {
-        AS8::A => cpu.alu_or(cpu.reg.a),
-        AS8::B => cpu.alu_or(cpu.reg.b),
-        AS8::C => cpu.alu_or(cpu.reg.c),
-        AS8::D => cpu.alu_or(cpu.reg.d),
-        AS8::E => cpu.alu_or(cpu.reg.e),
-        AS8::H => cpu.alu_or(cpu.reg.h),
-        AS8::L => cpu.alu_or(cpu.reg.l),
-        AS8::HLI => {
-            let value = cpu.read_byte_at_hl();
-            cpu.alu_or(value);
-        }
-        AS8::D8 => {
-            let value = cpu.read_byte_at_pc();
-            cpu.alu_or(value);
-        }
-    };
+    let value = read_as8(cpu, value);
+    cpu.alu_or(value);
 }
 
+#[inline]
 fn and(cpu: &mut CPU, value: AS8) {
-    match value {
-        AS8::A => cpu.alu_and(cpu.reg.a),
-        AS8::B => cpu.alu_and(cpu.reg.b),
-        AS8::C => cpu.alu_and(cpu.reg.c),
-        AS8::D => cpu.alu_and(cpu.reg.d),
-        AS8::E => cpu.alu_and(cpu.reg.e),
-        AS8::H => cpu.alu_and(cpu.reg.h),
-        AS8::L => cpu.alu_and(cpu.reg.l),
-        AS8::HLI => {
-            let value = cpu.read_byte_at_hl();
-            cpu.alu_and(value);
-        }
-        AS8::D8 => {
-            let value = cpu.read_byte_at_pc();
-            cpu.alu_and(value);
-        }
-    };
+    let value = read_as8(cpu, value);
+    cpu.alu_and(value);
 }
 
+#[inline]
 fn pop(cpu: &mut CPU, target: StackOperand) {
     use StackOperand as ST;
     let result = cpu.alu_pop();
@@ -479,6 +431,7 @@ fn pop(cpu: &mut CPU, target: StackOperand) {
     };
 }
 
+#[inline]
 fn push(cpu: &mut CPU, source: StackOperand) {
     use StackOperand as ST;
     cpu.alu_push(match source {
@@ -489,6 +442,7 @@ fn push(cpu: &mut CPU, source: StackOperand) {
     });
 }
 
+#[inline]
 fn ret(cpu: &mut CPU, test: Option<FlagCondition>) {
     if cpu.test_jump_condition(test) {
         if let Some(_) = test {
@@ -499,32 +453,38 @@ fn ret(cpu: &mut CPU, test: Option<FlagCondition>) {
     }
 }
 
+#[inline]
 fn reti(cpu: &mut CPU) {
     // RETI enables interrupts immediately (not delayed like EI)
     cpu.ime = true;
     cpu.reg.pc = cpu.alu_pop();
 }
 
+#[inline]
 fn rla(cpu: &mut CPU) {
     cpu.reg.a = cpu.alu_rl(cpu.reg.a);
     cpu.reg.f.z = false;
 }
 
+#[inline]
 fn rlca(cpu: &mut CPU) {
     cpu.reg.a = cpu.alu_rlc(cpu.reg.a);
     cpu.reg.f.z = false;
 }
 
+#[inline]
 fn rra(cpu: &mut CPU) {
     cpu.reg.a = cpu.alu_rr(cpu.reg.a);
     cpu.reg.f.z = false;
 }
 
+#[inline]
 fn rrca(cpu: &mut CPU) {
     cpu.reg.a = cpu.alu_rrc(cpu.reg.a);
     cpu.reg.f.z = false;
 }
 
+#[inline]
 fn set_ime(cpu: &mut CPU, value: bool) {
     if value {
         // EI: Enable interrupts after the next instruction
@@ -535,24 +495,10 @@ fn set_ime(cpu: &mut CPU, value: bool) {
     }
 }
 
+#[inline]
 fn xor(cpu: &mut CPU, value: AS8) {
-    match value {
-        AS8::A => cpu.alu_xor(cpu.reg.a),
-        AS8::B => cpu.alu_xor(cpu.reg.b),
-        AS8::C => cpu.alu_xor(cpu.reg.c),
-        AS8::D => cpu.alu_xor(cpu.reg.d),
-        AS8::E => cpu.alu_xor(cpu.reg.e),
-        AS8::H => cpu.alu_xor(cpu.reg.h),
-        AS8::L => cpu.alu_xor(cpu.reg.l),
-        AS8::HLI => {
-            let value = cpu.read_byte_at_hl();
-            cpu.alu_xor(value);
-        }
-        AS8::D8 => {
-            let value = cpu.read_byte_at_pc();
-            cpu.alu_xor(value);
-        }
-    };
+    let value = read_as8(cpu, value);
+    cpu.alu_xor(value);
 }
 
 fn rlc(cpu: &mut CPU, target: AS8) {
@@ -574,6 +520,7 @@ fn rlc(cpu: &mut CPU, target: AS8) {
     };
 }
 
+#[inline]
 fn rrc(cpu: &mut CPU, target: AS8) {
     match target {
         AS8::A => cpu.reg.a = cpu.alu_rrc(cpu.reg.a),
@@ -593,6 +540,7 @@ fn rrc(cpu: &mut CPU, target: AS8) {
     };
 }
 
+#[inline]
 fn rl(cpu: &mut CPU, target: AS8) {
     match target {
         AS8::A => cpu.reg.a = cpu.alu_rl(cpu.reg.a),
@@ -612,6 +560,7 @@ fn rl(cpu: &mut CPU, target: AS8) {
     };
 }
 
+#[inline]
 fn rr(cpu: &mut CPU, target: AS8) {
     match target {
         AS8::A => cpu.reg.a = cpu.alu_rr(cpu.reg.a),
@@ -631,6 +580,7 @@ fn rr(cpu: &mut CPU, target: AS8) {
     };
 }
 
+#[inline]
 fn set(cpu: &mut CPU, bit: u8, target: AS8) {
     match target {
         AS8::A => cpu.reg.a = cpu.alu_set(bit, cpu.reg.a),
@@ -650,6 +600,7 @@ fn set(cpu: &mut CPU, bit: u8, target: AS8) {
     };
 }
 
+#[inline]
 fn sla(cpu: &mut CPU, target: AS8) {
     match target {
         AS8::A => cpu.reg.a = cpu.alu_sla(cpu.reg.a),
@@ -669,6 +620,7 @@ fn sla(cpu: &mut CPU, target: AS8) {
     };
 }
 
+#[inline]
 fn sra(cpu: &mut CPU, target: AS8) {
     match target {
         AS8::A => cpu.reg.a = cpu.alu_sra(cpu.reg.a),
@@ -688,6 +640,7 @@ fn sra(cpu: &mut CPU, target: AS8) {
     };
 }
 
+#[inline]
 fn srl(cpu: &mut CPU, target: AS8) {
     match target {
         AS8::A => cpu.reg.a = cpu.alu_srl(cpu.reg.a),
@@ -707,6 +660,7 @@ fn srl(cpu: &mut CPU, target: AS8) {
     };
 }
 
+#[inline]
 fn swap(cpu: &mut CPU, value: AS8) {
     match value {
         AS8::A => cpu.reg.a = cpu.alu_swap(cpu.reg.a),
@@ -727,6 +681,7 @@ fn swap(cpu: &mut CPU, value: AS8) {
 }
 
 /// Tests a bit in the specified target register or memory location (BIT instruction).
+#[inline]
 fn set_bit(cpu: &mut CPU, bit: u8, target: AS8) {
     match target {
         AS8::A => cpu.alu_bit(bit, cpu.reg.a),
@@ -746,6 +701,7 @@ fn set_bit(cpu: &mut CPU, bit: u8, target: AS8) {
 }
 
 /// Resets a bit in the specified target register or memory location.
+#[inline]
 fn res(cpu: &mut CPU, bit: u8, target: AS8) {
     let inverted_mask = !(1 << bit);
     cpu.tick4();

@@ -12,7 +12,7 @@ use crate::{
 
 use super::{input, menu, panels};
 
-const TIME_STEP: Duration = Duration::from_micros(2_000);
+const TIME_STEP: Duration = Duration::from_micros(250);
 const CYCLES_PER_STEP: u64 = (CPU_FREQUENCY as u64 * TIME_STEP.as_micros() as u64) / 1_000_000;
 
 pub struct EmulatorApp {

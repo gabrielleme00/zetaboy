@@ -36,6 +36,8 @@ pub struct MemoryBus {
     #[serde(with = "serde_arrays")]
     wram: [u8; WRAM_SIZE],
     wram_bank: usize,
+    #[serde(skip)]
+    wram_bank_offset: usize, // Cached: 0x1000 * wram_bank
     pub dma: Dma,
     hdma: Hdma,
     key1: u8,             // CGB speed switch register
@@ -59,6 +61,7 @@ impl MemoryBus {
             hram: [0; HRAM_SIZE],
             wram: [0; WRAM_SIZE],
             wram_bank: 1,
+            wram_bank_offset: 0x1000, // Bank 1
             dma: Dma::new(),
             hdma: Hdma::new(),
             key1: 0, // Start in normal speed mode
@@ -68,27 +71,35 @@ impl MemoryBus {
     }
 
     /// Returns a byte from the `address`.
+    #[inline]
     pub fn read_byte(&self, address: u16) -> u8 {
-        let address_usize = address as usize;
         match address {
             0x0000..=0x7FFF => self.cart.read_rom(address),
             0x8000..=0x9FFF => self.ppu.read_vram(address),
             0xA000..=0xBFFF => self.cart.read_ram(address),
-            0xC000..=0xCFFF => self.wram[address_usize - 0xC000], // WRAM bank 0
-            0xD000..=0xDFFF => self.wram[address_usize - 0xD000 + 0x1000 * self.wram_bank], // WRAM bank n
-            0xE000..=0xEFFF => self.wram[address_usize - 0xE000], // WRAM bank 0 mirror
-            0xF000..=0xFDFF => self.wram[address_usize - 0xF000 + 0x1000 * self.wram_bank], // WRAM bank n mirror
+            0xC000..=0xCFFF => {
+                // WRAM bank 0
+                self.wram[(address - 0xC000) as usize]
+            }
+            0xD000..=0xDFFF => {
+                // WRAM bank n
+                self.wram[(address - 0xD000) as usize + self.wram_bank_offset]
+            }
+            0xE000..=0xEFFF => {
+                // WRAM bank 0 mirror
+                self.wram[(address - 0xE000) as usize]
+            }
+            0xF000..=0xFDFF => {
+                // WRAM bank n mirror
+                self.wram[(address - 0xF000) as usize + self.wram_bank_offset]
+            }
             0xFE00..=0xFE9F => {
                 if !self.ppu.is_lcd_enabled() {
-                    // When LCD is disabled, OAM is always accessible
                     self.ppu.read_oam(address)
                 } else if self.dma.is_oam_blocked() {
-                    // During DMA with LCD on, cpu reads always return 0xFF
                     0xFF
                 } else {
-                    // Normal OAM access
-                    let value = self.ppu.read_oam(address);
-                    value
+                    self.ppu.read_oam(address)
                 }
             }
             0xFEA0..=0xFEFF => 0x00, // Unused OAM area
@@ -124,26 +135,39 @@ impl MemoryBus {
                 }
                 _ => 0xFF,
             },
-            0xFF80..=0xFFFE => self.hram[address_usize - 0xFF80],
+            0xFF80..=0xFFFE => self.hram[(address - 0xFF80) as usize],
             0xFFFF => self.interrupt_enable,
         }
     }
 
+    #[inline]
     pub fn request_interrupt(&mut self, interrupt: InterruptBit) {
         self.interrupt_flag |= interrupt as u8;
     }
 
     /// Writes a byte of `value` to the `address`.
+    #[inline]
     pub fn write_byte(&mut self, address: u16, value: u8) {
-        let address_usize = address as usize;
         match address {
             0x0000..=0x7FFF => self.cart.write_rom(address, value),
             0x8000..=0x9FFF => self.ppu.write_vram(address, value),
             0xA000..=0xBFFF => self.cart.write_ram(address, value),
-            0xC000..=0xCFFF => self.wram[address_usize - 0xC000] = value, // WRAM bank 0
-            0xD000..=0xDFFF => self.wram[address_usize - 0xD000 + 0x1000 * self.wram_bank] = value, // WRAM bank n
-            0xE000..=0xEFFF => self.wram[address_usize - 0xE000] = value, // WRAM bank 0 mirror
-            0xF000..=0xFDFF => self.wram[address_usize - 0xF000 + 0x1000 * self.wram_bank] = value, // WRAM bank n mirror
+            0xC000..=0xCFFF => {
+                // WRAM bank 0
+                self.wram[(address - 0xC000) as usize] = value;
+            }
+            0xD000..=0xDFFF => {
+                // WRAM bank n
+                self.wram[(address - 0xD000) as usize + self.wram_bank_offset] = value;
+            }
+            0xE000..=0xEFFF => {
+                // WRAM bank 0 mirror
+                self.wram[(address - 0xE000) as usize] = value;
+            }
+            0xF000..=0xFDFF => {
+                // WRAM bank n mirror
+                self.wram[(address - 0xF000) as usize + self.wram_bank_offset] = value;
+            }
             0xFE00..=0xFE9F => {
                 if !self.ppu.is_lcd_enabled() {
                     // When LCD is disabled, OAM is always accessible
@@ -226,11 +250,15 @@ impl MemoryBus {
                             0 => 1, // Bank 0 is not selectable, defaults to 1
                             n => n as usize,
                         };
+                        // Update cached offset
+                        self.wram_bank_offset = 0x1000 * self.wram_bank;
                     }
                 }
                 _ => {}
             },
-            0xFF80..=0xFFFE => self.hram[address_usize - 0xFF80] = value,
+            0xFF80..=0xFFFE => {
+                self.hram[(address - 0xFF80) as usize] = value;
+            }
             0xFFFF => self.interrupt_enable = value,
         };
     }
@@ -267,15 +295,13 @@ impl MemoryBus {
     }
 
     /// Read a byte for HDMA transfer (avoids full read_byte overhead)
+    #[inline]
     fn read_for_hdma(&self, address: u16) -> u8 {
         match address {
             0x0000..=0x7FFF => self.cart.read_rom(address),
             0xA000..=0xBFFF => self.cart.read_ram(address),
             0xC000..=0xCFFF => self.wram[(address - 0xC000) as usize],
-            0xD000..=0xDFFF => {
-                let addr = (address - 0xD000) as usize;
-                self.wram[addr + 0x1000 * self.wram_bank]
-            }
+            0xD000..=0xDFFF => self.wram[(address - 0xD000) as usize + self.wram_bank_offset],
             _ => 0xFF,
         }
     }
