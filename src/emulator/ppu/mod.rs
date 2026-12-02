@@ -326,12 +326,6 @@ impl PPU {
         self.oam[(address - 0xFE00) as usize] = value;
     }
 
-    /// Reads two consecutive bytes from VRAM
-    fn read_vram_pair(&self, addr: u16) -> (u8, u8) {
-        let index = vram_index(addr);
-        (self.vram[self.vram_bank][index], self.vram[self.vram_bank][index + 1])
-    }
-
     pub fn is_lcd_enabled(&self) -> bool {
         (self.lcdc & BIT_7) != 0
     }
@@ -525,7 +519,9 @@ impl PPU {
                 let index = vram_index(tile_data_addr);
                 (self.vram[vram_bank][index], self.vram[vram_bank][index + 1])
             } else {
-                self.read_vram_pair(tile_data_addr)
+                // DMG mode: always use VRAM bank 0
+                let index = vram_index(tile_data_addr);
+                (self.vram[0][index], self.vram[0][index + 1])
             };
             
             // Apply X flip - branchless
@@ -628,7 +624,9 @@ impl PPU {
                 let index = vram_index(tile_addr);
                 (self.vram[sprite_vram_bank][index], self.vram[sprite_vram_bank][index + 1])
             } else {
-                self.read_vram_pair(tile_addr)
+                // DMG mode: always use VRAM bank 0
+                let index = vram_index(tile_addr);
+                (self.vram[0][index], self.vram[0][index + 1])
             };
             
             let x_flip = sprite.x_flip;
